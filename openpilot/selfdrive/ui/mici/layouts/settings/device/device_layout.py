@@ -1,9 +1,11 @@
 import os
+import threading
 import raylib_nb as rl
 from collections.abc import Callable
 from typing import Union
 
 from openpilot.common.basedir import BASEDIR
+from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.prime import PrimeScroller
@@ -19,6 +21,7 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.widgets.html_render import HtmlRenderer
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
+from openpilot.sunnypilot.diagnostics.route_archive import export_route
 
 
 class ReviewTermsPage(TermsPage, NavScroller):
@@ -151,6 +154,12 @@ class DeviceLayoutMici(NavScroller):
     self._fcc_dialog: MiciFccModal | None = None
     self._pairing_button = PairBigButton()
     self._pending_pairing_grow_animation = False
+    self._save_logs_thread = None
+    self._save_logs_result = None
+    self._save_logs_btn = BigButton("save drive logs", "latest drive · no video")
+    self._save_logs_btn.set_click_callback(self._save_drive_logs)
+    self._save_logs_btn.set_enabled(lambda: not ui_state.ignition and not ui_state.started and
+                                    (self._save_logs_thread is None or not self._save_logs_thread.is_alive()))
 
     def power_off_callback():
       ui_state.params.put_bool("DoShutdown", True, block=True)
@@ -212,6 +221,7 @@ class DeviceLayoutMici(NavScroller):
       self._metric_toggle,
       record_front,
       record_mic,
+      self._save_logs_btn,
       review_training_guide_btn,
       cabin_cam_btn,
       terms_btn,
@@ -233,8 +243,28 @@ class DeviceLayoutMici(NavScroller):
     for key, item in self._param_toggles:
       item.set_checked(ui_state.params.get_bool(key))
 
+  def _save_drive_logs(self):
+    if ui_state.ignition or ui_state.started or (self._save_logs_thread and self._save_logs_thread.is_alive()):
+      return
+    self._save_logs_btn.set_value("saving…")
+
+    def save():
+      try:
+        export_route(Paths.log_root(), '/data/diagnostics/routes')
+        self._save_logs_result = ("drive logs saved", "A separate diagnostic copy is saved on this device. Videos are not included.")
+      except (OSError, ValueError) as error:
+        self._save_logs_result = ("could not save logs", str(error))
+
+    self._save_logs_thread = threading.Thread(target=save, daemon=True)
+    self._save_logs_thread.start()
+
   def _update_state(self):
     super()._update_state()
+    if self._save_logs_result is not None:
+      title, detail = self._save_logs_result
+      self._save_logs_result = None
+      self._save_logs_btn.set_value("latest drive · no video")
+      gui_app.push_widget(BigDialog(title, detail))
     if self._pending_pairing_grow_animation:
       btn_right = self._pairing_button.rect.x + self._pairing_button.rect.width
       visible_right = self._rect.x + self._rect.width
