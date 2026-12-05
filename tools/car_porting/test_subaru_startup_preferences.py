@@ -210,6 +210,27 @@ class TestStartupPreferences:
     assert self.proposals == []
     assert self.policy.aborted
 
+  def test_engine_started_long_after_ignition_still_requests(self):
+    self.frames[THROTTLE][2:4] = (0).to_bytes(2, 'little')
+    self.frames[STOP_STATUS][2] = 0
+    self.advance(900)
+    assert self.proposals == []
+    self.frames[THROTTLE][2:4] = (800).to_bytes(2, 'little')
+    self.frames[STOP_STATUS][2] = 8
+    self.advance(905)
+    assert [p.address for p in self.proposals][:1] == [AVH_REQUEST]
+
+  def test_window_closes_after_engine_start(self):
+    self.frames[THROTTLE][2:4] = (0).to_bytes(2, 'little')
+    self.frames[STOP_STATUS][2] = 0
+    self.advance(300)
+    self.frames[THROTTLE][2:4] = (800).to_bytes(2, 'little')
+    self.advance(421)
+    self.frames[STOP_STATUS][2] = 8
+    self.advance(430)
+    assert self.proposals == []
+    assert self.policy.aborted
+
   def test_bad_checksum_invalidates_cached_state(self):
     self.advance(9.9)
     self.policy.observe(GEAR, bytes(8), BUS, self.now)
