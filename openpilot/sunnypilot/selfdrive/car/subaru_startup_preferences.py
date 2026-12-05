@@ -168,6 +168,10 @@ def checksum(address: int, data: bytes) -> int:
   return ((address & 0xFF) + (address >> 8) + sum(data[1:])) & 0xFF
 
 
+def engine_rpm(throttle: bytes) -> int:
+  return int.from_bytes(throttle[2:4], 'little') & 0x1FFF
+
+
 def request_packet(address: int, original: bytes, counter_step: int = 1) -> bytes:
   """Construct one candidate pulse, preserving every unrelated payload bit."""
   if address not in (AVH_REQUEST, STOP_REQUEST) or len(original) != 8 or checksum(address, original) != original[0]:
@@ -211,6 +215,7 @@ class StartupPreferences:
     self.last_time = None
     self.avh_followup = None
     self.avh_tx_confirmed_at = None
+    self.engine_started = None
 
   def set_ignition(self, on: bool, now: float):
     if not on:
@@ -222,6 +227,7 @@ class StartupPreferences:
       self.aborted = False
       self.avh_followup = None
       self.avh_tx_confirmed_at = None
+      self.engine_started = None
     elif self.ignition is False:
       self.started = now
       self.frames.clear()
@@ -256,6 +262,8 @@ class StartupPreferences:
     if previous and (data[1] & 15) == (previous[1][1] & 15):
       return
     self.frames[address] = (now, data, sequential)
+    if address == THROTTLE and self.engine_started is None and engine_rpm(data) >= 400:
+      self.engine_started = now
     if address == AVH_REQUEST and data[2] & 3:
       self.settled[address] = "manual override"
       self.pending.pop(address, None)
@@ -269,7 +277,7 @@ class StartupPreferences:
     self.last_time = now
     if self.ignition is not True or self.started is None or self.aborted:
       return []
-    if now - self.started > STARTUP_WINDOW:
+    if self.engine_started is not None and now - self.engine_started > STARTUP_WINDOW:
       self.aborted = True
       return []
     # Requests run at roughly 1 Hz / 10 Hz; all other inputs must be recent.
@@ -288,8 +296,7 @@ class StartupPreferences:
       self.stable_since = None
       self.avh_followup = None
       return []
-    rpm = int.from_bytes(data[THROTTLE][2:4], 'little') & 0x1FFF
-    if rpm < 400 or not (data[STOP_STATUS][2] & 0x08):
+    if engine_rpm(data[THROTTLE]) < 400 or not (data[STOP_STATUS][2] & 0x08):
       self.stable_since = None
       return []
     if self.stable_since is None:
